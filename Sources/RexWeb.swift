@@ -803,6 +803,28 @@ final class Tracker {
     rexWasActive = rexActive
   }
 
+  // Settings and other auxiliary windows are also layer-zero Rex windows.
+  // Titles can be unavailable, but opening Settings does not resize the grid
+  // of the terminal holding RexWeb. Allow for padding and partial cells.
+  static func fits(_ body: CGRect, grid: Rex.Grid, scale: Double) -> Bool {
+    let width = grid.columns * grid.cellWidth / scale
+    let height = grid.rows * grid.cellHeight / scale
+    return abs(body.width - width) <= 32 + grid.cellWidth / scale
+        && abs(body.height - height) <= 32 + grid.cellHeight / scale
+  }
+
+  func canHost(_ window: RexWindow, session: String) -> Bool {
+    guard let view = views[session] else { return false }
+    let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
+    let scale = Tracker.scale(at: window.bounds, primaryHeight: primaryHeight)
+    for (id, grid) in grids where displayed[id] == true {
+      guard let place = Tracker.placement(of: id, in: view) else { continue }
+      let body = Tracker.body(place.rect, floating: place.floating, in: window.bounds, insets).body
+      return Tracker.fits(body, grid: grid, scale: scale)
+    }
+    return false
+  }
+
   func learnWindows() {
     let wins = Tracker.rexWindows().rex
     let live = Set(wins.map(\.number))
@@ -811,6 +833,12 @@ final class Tracker {
       .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["sessionID"] as? String
     let rexActive = NSWorkspace.shared.frontmostApplication?.bundleIdentifier?.hasPrefix("com.superlogical.rex") == true
     guard rexActive, let front = wins.first, let session = focusedSession else { pendingPair = nil; return }
+    // Do not move a known session to a dialog, even when both windows
+    // happen to have similar dimensions.
+    guard !windowSession.values.contains(session), canHost(front, session: session) else {
+      pendingPair = nil
+      return
+    }
     if let p = pendingPair, p.0 == front.number, p.1 == session {
       windowSession = windowSession.filter { $0.value != session }
       windowSession[front.number] = session
@@ -823,7 +851,7 @@ final class Tracker {
     if let w = rexWins.first(where: { !$0.name.isEmpty && ($0.name == label || $0.name.hasSuffix(" - \(label)")) }) { return w }
     if let w = rexWins.first(where: { windowSession[$0.number] == p.session }) { return w }
     guard p.session == focusedSession else { return nil }
-    let free = rexWins.filter { windowSession[$0.number] == nil }
+    let free = rexWins.filter { windowSession[$0.number] == nil && canHost($0, session: p.session) }
     if free.count == 1 { return free[0] }
     guard free.count > 1, let g = grids[p.id] else { return nil }
     let ranked = free.map { ($0, score($0)) }.sorted { $0.1 < $1.1 }
